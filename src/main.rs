@@ -229,6 +229,7 @@ fn fetch_owner(root: &Path, server: &str, owner: &str) -> Result<Vec<String>, St
     let owner_dir = root.join(owner);
     fs::create_dir_all(&owner_dir)
         .map_err(|error| format!("cannot create {}: {error}", owner_dir.display()))?;
+    remove_stale_placeholders(&owner_dir, &repositories)?;
     let mut added = Vec::new();
 
     for repository in repositories {
@@ -297,8 +298,34 @@ fn list_repositories(server: &str, owner: &str) -> Result<Vec<String>, String> {
 
     gh_lines(
         server,
-        &["api", &endpoint, "--paginate", "--jq", ".[].name"],
+        &[
+            "api",
+            &endpoint,
+            "--paginate",
+            "--jq",
+            ".[] | select(.archived | not) | .name",
+        ],
     )
+}
+
+fn remove_stale_placeholders(owner_dir: &Path, repositories: &[String]) -> Result<(), String> {
+    for entry in fs::read_dir(owner_dir)
+        .map_err(|error| format!("cannot read {}: {error}", owner_dir.display()))?
+    {
+        let entry =
+            entry.map_err(|error| format!("cannot read {}: {error}", owner_dir.display()))?;
+        let path = entry.path();
+        if path.is_file()
+            && is_placeholder(&path)?
+            && !repositories
+                .iter()
+                .any(|repository| path.file_name() == Some(repository.as_ref()))
+        {
+            fs::remove_file(&path)
+                .map_err(|error| format!("cannot remove {}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn clone_repository(repository: &str) -> Result<String, String> {
@@ -536,9 +563,22 @@ fn check_github_auth(program: &str, server: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
     use clap::Parser;
 
     use super::{Cli, Command, OrgCommand};
+
+    fn temporary_directory(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "meta-git-{name}-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
 
     #[test]
     fn parses_github_initialization() {
@@ -628,5 +668,23 @@ mod tests {
         assert!(super::validate_name(".github", "repository").is_ok());
         assert!(super::validate_name("..", "repository").is_err());
         assert!(super::validate_name("owner/repo", "repository").is_err());
+    }
+
+    #[test]
+    fn removes_only_stale_repository_placeholders() {
+        let owner_dir = temporary_directory("stale-placeholder");
+        let stale = owner_dir.join("deleted-repository");
+        let active = owner_dir.join("active-repository");
+        let checkout = owner_dir.join("archived-checkout");
+        super::create_placeholder(&stale, "platform", "deleted-repository").unwrap();
+        super::create_placeholder(&active, "platform", "active-repository").unwrap();
+        fs::create_dir(&checkout).unwrap();
+
+        super::remove_stale_placeholders(&owner_dir, &["active-repository".into()]).unwrap();
+
+        assert!(!stale.exists());
+        assert!(active.exists());
+        assert!(checkout.exists());
+        fs::remove_dir_all(owner_dir).unwrap();
     }
 }

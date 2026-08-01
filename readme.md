@@ -112,7 +112,9 @@ placeholder that delegates to:
 meta-git clone platform/example-service
 ```
 
-Repositories already cloned locally are left intact.
+Repositories already cloned locally are left intact. If a repository is deleted
+or archived on GitHub, its un-cloned placeholder is removed on the next fetch;
+an existing local checkout is left intact.
 The completion message counts only placeholders created by that fetch; existing
 placeholders and checkouts are not included. Newly created repositories are also
 listed by their `organization/repository` name.
